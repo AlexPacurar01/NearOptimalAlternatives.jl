@@ -1,6 +1,7 @@
 using NearOptimalAlternatives
 using Test
 using Ipopt
+using HiGHS
 using JuMP
 using Distances
 using MathOptInterface

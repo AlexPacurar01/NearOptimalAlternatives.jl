@@ -2,8 +2,17 @@
 Structure holding the solutions for the near-optimal alternatives.
 
 `tags` is optional per-solution metadata (e.g. the discovery direction and budget
-level a point came from in a budget sweep). It is empty for the classic
-single-budget generators and is only populated by [`generate_alternatives_sweep!`](@ref).
+level a point came from in a budget sweep). It is filled by
+[`generate_alternatives_optimization!`](@ref), [`generate_alternatives_sweep!`](@ref) and
+[`generate_alternatives_arclength!`](@ref), and empty for
+[`generate_alternatives_metaheuristics`](@ref).
+
+For `generate_alternatives_optimization!` each entry is `(index, status, truncated,
+fallback, solve_time, simplex_iterations, diversity_objective)`. `truncated` is `true`
+when the solve stopped at a limit and its feasible point was kept; `fallback` is `true`
+when the solve reached a limit without a usable point and was continued: without the
+limit for `time_limit_per_alternative`, or re-run with the same limit for a
+solver-specific limit. See `time_limit_per_alternative` and `accept_truncated`.
 """
 mutable struct AlternativeSolutions
     solutions::Vector{Dict{VariableRef,Float64}}
@@ -21,8 +30,19 @@ AlternativeSolutions(solutions, objective_values) =
 
 Update the set of results `AlternativeSolutions` with the variable values obtained when solving the JuMP model `model`.
 """
-function update_solutions!(results::AlternativeSolutions, model::JuMP.Model)
-    if !is_solved_and_feasible(model)
+function update_solutions!(
+    results::AlternativeSolutions,
+    model::JuMP.Model;
+    allow_truncated::Bool = false,
+)
+    # With `allow_truncated`, a solve stopped early by a limit is accepted as long as the
+    # solver returned a primal feasible point. That point satisfies every constraint,
+    # including the near-optimality budget, so it is a valid (if not the most diverse)
+    # alternative. See `time_limit_per_alternative` in `generate_alternatives_optimization!`.
+    usable =
+        is_solved_and_feasible(model) ||
+        (allow_truncated && primal_status(model) == FEASIBLE_POINT)
+    if !usable
         throw(ErrorException("JuMP model $model not solved when trying to read results."))
     end
 
