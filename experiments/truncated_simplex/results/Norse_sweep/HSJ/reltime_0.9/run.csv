@@ -1,0 +1,2 @@
+method,config,kind,limit,solver,base_algo,n_alt,eps,base_time,base_cost,mga_wall_time,data,finished
+HSJ,reltime:0.9,time,0.18218325376510622,highs,default,10,0.2,5.267999887466431,2.4230533471684098e8,1.9849155,"C:\Users\alexp\Desktop\NearOptimalAlternatives.jl-upstream-clean\paper\data\Norse",2026-11-25T15:07:48.930

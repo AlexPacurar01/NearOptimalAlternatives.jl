@@ -26,3 +26,7 @@ data/
 !paper/data/
 !paper/Manifest.toml
 !paper/results/**/*.tex
+
+# Pinned environment of the truncated-simplex experiment, so server runs match
+!experiments/truncated_simplex/Manifest.toml
+!experiments/truncated_simplex/server_env/Manifest.toml
