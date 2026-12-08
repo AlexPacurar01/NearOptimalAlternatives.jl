@@ -33,7 +33,7 @@ settings = [
 
     # --- alternatives ---
     "NOA_METHODS" => "Spores,HSJ",            # or "Spores", or "HSJ"
-    "NOA_N_ALT" => 10,                        # alternatives per method and run
+    "NOA_N_ALT" => 100,                       # alternatives per method and run
     "NOA_EPS" => 0.2,                         # budget: up to 20% above the cost optimum
     "NOA_UB_FACTOR" => 10,                    # bound for investments without one: 10 x their optimal capacity
 
@@ -46,10 +46,11 @@ settings = [
     # --- crossover, only for the starting basis ---
     "NOA_CROSSOVER_ITERS" => 1,               # e.g. 100; "" = full crossover (very slow here)
 
-    # --- primal simplex per alternative (1 minute) ---
+    # --- primal simplex per alternative (5 minutes; about 20 h for both methods) ---
     "NOA_MODES" => "trajectory,pipeline",     # or just one of them
-    "NOA_CHECKPOINTS" => "15,30,45,60",       # trajectory: s per alternative, the last = reference
-    "NOA_LIMITS" => "30,60",                  # pipeline: one whole run per value, s per alternative
+    "NOA_CHECKPOINTS" => "30,60,120,180,300", # trajectory: s per alternative; the last is the limit
+                                              # and the reference, and gives the 5-minute set
+    "NOA_LIMITS" => "60",                     # pipeline: one more set per value (here 1 min) to compare
     "NOA_MAX_EXTRA" => 10,                    # extra slices while there is no feasible point yet
 
     # --- advanced ---

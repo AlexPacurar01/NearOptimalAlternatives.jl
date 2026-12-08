@@ -34,13 +34,20 @@
 #
 # SERVER.md documents every setting; server.sh sets up the environment and runs this.
 # ===========================================================================
+# Defaults of the server run, used when the variable is not set (run.jl, which reads
+# them, has defaults for small cases instead). Set to "" explicitly to get run.jl's
+# meaning of empty (e.g. NOA_UB_FACTOR="" requires bounds in the data).
+for (k, v) in ("NOA_SOLVER" => "xpress", "NOA_N_ALT" => "100", "NOA_UB_FACTOR" => "10",
+    "NOA_BASE_TIME" => "3600")
+    haskey(ENV, k) || (ENV[k] = v)
+end
 include(joinpath(@__DIR__, "run.jl"))   # settings and helpers; run.jl's main block does not run
 
 parse_list(s) = parse.(Float64, strip.(split(s, ",")))
 optional(k) = (v = strip(env(k, "")); isempty(v) ? nothing : parse(Float64, v))
 const MODES = strip.(split(env("NOA_MODES", "trajectory,pipeline"), ","))
-const CHECKPOINTS = parse_list(env("NOA_CHECKPOINTS", "15,30,45,60"))
-const LIMITS = parse_list(env("NOA_LIMITS", "30,60"))
+const CHECKPOINTS = parse_list(env("NOA_CHECKPOINTS", "30,60,120,180,300"))
+const LIMITS = parse_list(env("NOA_LIMITS", "60"))
 const CROSSOVER_ITERS = env("NOA_CROSSOVER_ITERS", "1")   # "" = full crossover
 const BAR_GAPSTOP = optional("NOA_BAR_GAPSTOP")
 const BAR_PRIMALSTOP = optional("NOA_BAR_PRIMALSTOP")
@@ -619,21 +626,35 @@ function summarize_server()
         end
     end
 
+    # Every complete set of alternatives: the trajectory run (each alternative solved up to
+    # the last checkpoint) and each pipeline run (one limit per alternative).
     pipe = read_rows(joinpath(OUT, "pipeline.csv"))
-    if !isempty(pipe)
-        println(io, "## Pipeline: the whole set with one time limit per alternative\n")
-        println(io, "Improvement = (objective at the start - objective found) / objective at the start, ",
+    sets = Any[]
+    for m in unique([r["method"] for r in traj])
+        rs = [r for r in traj if r["method"] == m]
+        push!(sets, (m, "trajectory", maximum(abs(fnum(r, "checkpoint")) for r in rs if fnum(r, "checkpoint") > 0),
+            rs, joinpath(OUT, "points", "trajectory_$m.csv")))
+    end
+    for m in unique([r["method"] for r in pipe]),
+        L in sort(unique([fnum(r, "limit") for r in pipe if r["method"] == m]))
+
+        push!(sets, (m, "pipeline", L, [r for r in pipe if r["method"] == m && fnum(r, "limit") == L],
+            joinpath(OUT, "points", "pipeline_$(m)_$(L).csv")))
+    end
+    sort!(sets; by = s -> (s[1], -s[3]))
+    if !isempty(sets)
+        println(io, "## Sets of alternatives: one time limit per alternative\n")
+        println(io, "Each row is one complete set. The trajectory set is solved up to the last ",
+            "checkpoint per alternative; pipeline sets use the limit shown. ",
+            "Improvement = (objective at the start - objective found) / objective at the start, ",
             "mean over the alternatives. On budget = alternatives using the whole cost budget. ",
             "Extent = sum over decisions of the range (max - min) across the optimum and the ",
             "alternatives, in GW: how much of the space the set spans. Pairwise = distance between ",
             "alternatives, in GW.\n")
-        println(io, "| Method | Limit | Alternatives | Total time (s) | Stopped at the limit | Extra slices | Mean improvement | On budget | Distinct | Mean pairwise | Min pairwise | Extent |")
-        println(io, "|---|---|---|---|---|---|---|---|---|---|---|---|")
+        println(io, "| Method | Run | Limit | Alternatives | Total time (s) | Stopped at the limit | Extra slices | Mean improvement | On budget | Distinct | Mean pairwise | Min pairwise | Extent |")
+        println(io, "|---|---|---|---|---|---|---|---|---|---|---|---|---|")
         sumrows = String[]
-        for m in unique([r["method"] for r in pipe]),
-            L in sort(unique([fnum(r, "limit") for r in pipe if r["method"] == m]))
-
-            rs = [r for r in pipe if r["method"] == m && fnum(r, "limit") == L]
+        for (m, run, L, rs, pf) in sets
             alts = sort(unique([parse(Int, r["alt"]) for r in rs]))
             fin = [last([r for r in rs if parse(Int, r["alt"]) == a]) for a in alts]
             ok = [r for r in fin if r["feasible"] == "true"]
@@ -643,20 +664,19 @@ function summarize_server()
             imp = isempty(ok) ? NaN :
                   mean([(fnum(r, "f_start") - fnum(r, "f")) / max(abs(fnum(r, "f_start")), 1e-12) for r in ok])
             onb = count(r -> fnum(r, "cost_ratio") >= 1 + EPS - 1e-6, ok)
-            pf = joinpath(OUT, "points", "pipeline_$(m)_$(L).csv")
             X = isfile(pf) ? read_points(pf) : zeros(0, 0)
             A = size(X, 2) > 1 ? X[:, 2:end] : zeros(0, 0)
             pair = [norm(A[:, a] - A[:, b]) for a in axes(A, 2) for b in axes(A, 2) if a < b]
             dist = size(X, 2) < 2 ? 0 : count(j -> all(norm(X[:, j] - X[:, k]) > 1e-3 for k = 1:(j-1)), 2:size(X, 2))
             ext = isempty(X) ? NaN : sum(maximum(X; dims = 2) - minimum(X; dims = 2))
             mp, mn = isempty(pair) ? (NaN, NaN) : (mean(pair), minimum(pair))
-            @printf(io, "| %s | %g s | %d | %.1f | %d | %d | %.3g%% | %d | %d | %.2f | %.2f | %.2f |\n",
-                m, L, length(ok), tot, stopped, extra, 100 * imp, onb, dist, mp, mn, ext)
-            push!(sumrows, join([m, L, length(ok), tot, stopped, extra, imp, onb, dist, mp, mn, ext], ","))
+            @printf(io, "| %s | %s | %g s | %d | %.1f | %d | %d | %.3g%% | %d | %d | %.2f | %.2f | %.2f |\n",
+                m, run, L, length(ok), tot, stopped, extra, 100 * imp, onb, dist, mp, mn, ext)
+            push!(sumrows, join([m, run, L, length(ok), tot, stopped, extra, imp, onb, dist, mp, mn, ext], ","))
         end
         println(io)
         open(joinpath(OUT, "summary.csv"), "w") do s
-            println(s, "method,limit,alternatives,total_time,stopped_at_limit,extra_slices,mean_improvement,on_budget,distinct,mean_pairwise_gw,min_pairwise_gw,extent_gw")
+            println(s, "method,run,limit,alternatives,total_time,stopped_at_limit,extra_slices,mean_improvement,on_budget,distinct,mean_pairwise_gw,min_pairwise_gw,extent_gw")
             foreach(l -> println(s, l), sumrows)
         end
     end
@@ -681,17 +701,27 @@ function main()
         per_alt = ("trajectory" in MODES ? CHECKPOINTS[end] : 0) + ("pipeline" in MODES ? sum(LIMITS) : 0)
         say("data=$DATA solver=$SOLVER methods=$(join(METHODS, ",")) n_alt=$N_ALT " *
             "modes=$(join(MODES, ",")) crossover_iters=$(CROSSOVER_ITERS == "" ? "full" : CROSSOVER_ITERS) -> $OUT")
-        say(@sprintf("alternative solves take at most about %.1f h (plus extra slices when a point is not feasible yet), plus barrier and crossover",
+        say(@sprintf("alternative solves take at most about %.1f h (plus extra slices and feasibility checks), plus barrier and crossover",
             length(METHODS) * N_ALT * per_alt / 3600))
         ref = Ref(prepare())
         SELFCHECK && self_check!(ref)
-        for method in METHODS
-            "trajectory" in MODES && run_mga!(ref, method, CHECKPOINTS,
-                joinpath(OUT, "trajectory.csv"), "method,alt", "$method", "trajectory_$method")
-            for L in ("pipeline" in MODES ? LIMITS : Float64[])
-                run_mga!(ref, method, [L], joinpath(OUT, "pipeline.csv"), "method,limit,alt",
-                    "$method,$L", "pipeline_$(method)_$L")
+        # All trajectories first (the main question), then the comparison sets, so that a
+        # run stopped early still has the trajectories of both methods.
+        runs = Any[]
+        if "trajectory" in MODES
+            for method in METHODS
+                push!(runs, (method, CHECKPOINTS, joinpath(OUT, "trajectory.csv"), "method,alt",
+                    "$method", "trajectory_$method"))
             end
+        end
+        if "pipeline" in MODES
+            for method in METHODS, L in LIMITS
+                push!(runs, (method, [L], joinpath(OUT, "pipeline.csv"), "method,limit,alt",
+                    "$method,$L", "pipeline_$(method)_$L"))
+            end
+        end
+        for r in runs
+            run_mga!(ref, r...)
         end
     end
     summarize_server()

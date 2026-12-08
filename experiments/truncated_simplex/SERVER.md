@@ -69,27 +69,48 @@ The defaults are set for this case and these expectations:
 
 | Assumption | Default that follows | Variable |
 |---|---|---|
-| Barrier for the cost optimum takes **about 20 minutes**. It runs once per invocation of `server.sh`. | Safety time limit of **3600 s (1 h)**, three times the expected time. Barrier normally stops earlier, at its own tolerances. | `NOA_BASE_TIME` (set in `server.sh`) |
-| Primal simplex gets **1 minute per alternative**. | Trajectory checkpoints at **15, 30, 45 and 60 s**: progress within the minute, relative to where the solve is at 60 s. | `NOA_CHECKPOINTS` (default in `server.jl`) |
-| | Pipeline runs with **30 and 60 s** per alternative: the whole set with the assumed limit and with half of it. | `NOA_LIMITS` (default in `server.jl`) |
+| Barrier for the cost optimum takes **about 20 minutes**. It runs once per run of the script. | Safety time limit of **3600 s (1 h)**, three times the expected time. Barrier normally stops earlier, at its own tolerances. | `NOA_BASE_TIME` |
+| The run may take **about a day**, so there is time for **100 alternatives per method**. More data points show better whether the approach works. | 100 alternatives per method and run | `NOA_N_ALT` |
+| Primal simplex gets **5 minutes per alternative**. | Trajectory checkpoints at **30, 60, 120, 180 and 300 s**: progress within the 5 minutes, relative to where the solve is at 300 s. The trajectory run also gives the complete set with 5 minutes per alternative, because each alternative continues from the previous one's 300 s point. | `NOA_CHECKPOINTS` |
+| A shorter limit is the natural comparison. | One pipeline run with **60 s** per alternative: a second complete set of 100, to compare with the 5-minute set. | `NOA_LIMITS` |
 
-**Expected run time with the defaults (2 methods, 10 alternatives each):**
+All these defaults are set in `server.jl`, so they hold however the script is started
+(`server.sh`, `server_config.jl`, or by hand).
+
+**The runs, in order:** first the trajectory of each method, then the pipeline of each
+method. Every run starts from the same saved basis. If the run has to be stopped
+early, the trajectories of both methods are then already complete.
+
+| # | Run | Alternatives | Time per alternative | Time |
+|---|---|---|---|---|
+| 1 | SPORES trajectory (the 5-minute set) | 100 | 300 s, recorded at 30/60/120/180/300 s | 8.3 h |
+| 2 | HSJ trajectory (the 5-minute set) | 100 | 300 s, recorded at 30/60/120/180/300 s | 8.3 h |
+| 3 | SPORES pipeline (the 1-minute set) | 100 | 60 s | 1.7 h |
+| 4 | HSJ pipeline (the 1-minute set) | 100 | 60 s | 1.7 h |
+
+**Expected run time with the defaults:**
 
 | Part | Time |
 |---|---|
 | Building the model | depends on the case, usually minutes |
 | Barrier, once | about 20 min (at most 60 min) |
-| Crossover, 1 iteration | seconds |
-| Self-check | seconds |
-| Trajectory | 2 x 10 x 60 s = 20 min |
-| Pipeline | 2 x 10 x (30 + 60) s = 30 min |
-| Feasibility checks of every point | extra, depending on model size (in `check_time`) |
-| **Total** | **about 1 h 15 min**, plus building the model and the checks |
+| Crossover, 1 iteration, and the self-check | seconds |
+| Trajectories | 2 x 100 x 300 s = 16.7 h |
+| Pipelines | 2 x 100 x 60 s = 3.3 h |
+| Feasibility checks of every point (6 per alternative) | extra, depending on model size (in `check_time`) |
+| **Total** | **about 20.5 h**, plus building the model and the checks |
+
+An alternative that reaches its optimum before the limit takes less time, so the real
+total can be lower. The feasibility checks can make it longer. On a very large model
+one check may take a minute or more, and there are 1,200 of them, which could add many
+hours. Look at `check_time` in `trajectory.csv` after the first alternatives. If it is
+large, restart with `NOA_CHECK_FEAS=0`, or with fewer checkpoints, e.g.
+`NOA_CHECKPOINTS=60,300`.
 
 Extra slices are added when a point is not feasible yet. This mostly happens for the
 first alternative, while primal simplex repairs the basis from one crossover iteration.
-They can add up to `NOA_MAX_EXTRA` x 15 s per alternative in the trajectory, and
-`NOA_MAX_EXTRA` x the limit in the pipeline.
+They can add up to `NOA_MAX_EXTRA` x 30 s per alternative in the trajectory (the first
+checkpoint), and `NOA_MAX_EXTRA` x the limit in the pipeline.
 
 **To change the timings:**
 
@@ -97,23 +118,21 @@ They can add up to `NOA_MAX_EXTRA` x 15 s per alternative in the trajectory, and
   expected barrier time, e.g. `NOA_BASE_TIME=7200` for a barrier of about 40 min. To
   make barrier itself faster, loosen its tolerance, e.g. `NOA_BAR_GAPSTOP=1e-5`; the
   cost optimum is then less accurate.
-- **Another simplex limit, e.g. 2 minutes.** Set `NOA_CHECKPOINTS=30,60,90,120` and
-  `NOA_LIMITS=60,120`. The rule used for the defaults is that the last checkpoint and
-  the largest limit equal the limit you would use in practice. The other values show
-  what a shorter limit would give.
-- **See what more than a minute would add.** Extend the checkpoints beyond the limit,
-  e.g. `NOA_CHECKPOINTS=15,30,60,120,300`. Progress is then measured relative to 5 min:
-  progress near 1 at 60 s means the extra minutes add little. This costs
-  `2 x NOA_N_ALT x` the last checkpoint, here 100 min.
-- **Change the permanent defaults** instead of setting variables every time: edit
-  `NOA_CHECKPOINTS` and `NOA_LIMITS` near the top of `server.jl`, and `NOA_BASE_TIME`
-  in `server.sh`.
+- **Another simplex limit, e.g. 10 minutes.** Set `NOA_CHECKPOINTS=60,120,300,600`. The
+  last checkpoint is the limit. Keep `NOA_LIMITS` at a shorter limit to compare with,
+  e.g. `60` or `300`.
+- **Fewer or more alternatives.** `NOA_N_ALT=50` halves the run time; 200 doubles it.
+- **Fit a shorter time budget.** Run one method (`NOA_METHODS=Spores`), drop the
+  comparison set (`NOA_MODES=trajectory`), or lower `NOA_N_ALT`.
+- **Change the permanent defaults** instead of setting variables every time: edit the
+  defaults near the top of `server.jl` (`NOA_N_ALT`, `NOA_CHECKPOINTS`, `NOA_LIMITS`,
+  `NOA_BASE_TIME`, ...), or the values in `server_config.jl` for the Julia route.
 - **Re-estimate the run time** with
   `methods x NOA_N_ALT x (last checkpoint + sum of NOA_LIMITS)` + barrier. The log
   prints the alternatives' part at the start.
 
-Every invocation of `server.sh` runs barrier again, about 20 min. Testing several
-settings, e.g. different crossover iterations, therefore costs 20 min each on top of the
+Every run of the script solves barrier again, about 20 min. Testing several settings,
+e.g. different crossover iterations, therefore costs 20 min each on top of the
 alternatives.
 
 ## 3. Requirements and setup
@@ -151,8 +170,8 @@ Read `results/smoke_xpress/selfcheck.txt` after the smoke test (section 7). Resu
 are written as each alternative finishes, so a run that is stopped still leaves its
 data. To rebuild the report from them, run with `NOA_MODES=summary` (section 8).
 
-**Run time.** With the defaults it is about 1 h 15 min: 20 min of barrier and 50 min of
-alternatives, plus building the model and the feasibility checks. Section 2a has the
+**Run time.** With the defaults it is about 20.5 h: 20 min of barrier and 20 h of
+alternatives, plus building the model and the feasibility checks. Section 2 has the
 breakdown and the formula. The log prints the alternatives' part at the start.
 
 ## 5. Settings
@@ -165,9 +184,9 @@ All settings are environment variables. Defaults are in brackets.
 |---|---|---|
 | `NOA_DATA` | (required; Norse for `smoke`) | Tulipa input folder (TulipaEnergyModel 0.23 format). |
 | `NOA_METHODS` | `Spores,HSJ` | Methods to run, comma-separated. |
-| `NOA_N_ALT` | `10` | Alternatives per run. |
+| `NOA_N_ALT` | `100` | Alternatives per method and run. |
 | `NOA_EPS` | `0.2` | Optimality gap: the budget is (1 + eps) x the barrier cost. |
-| `NOA_UB_FACTOR` | `10` (in `server.sh`) | SPORES needs an upper bound on every investment. A decision without one gets this factor times its capacity at the cost optimum (or times the largest capacity if it is 0). Set it to empty to require bounds in the data. Must be at least 1. |
+| `NOA_UB_FACTOR` | `10` | SPORES needs an upper bound on every investment. A decision without one gets this factor times its capacity at the cost optimum (or times the largest capacity if it is 0). Set it to empty to require bounds in the data. Must be at least 1. |
 
 Integer investment decisions are relaxed to continuous ones. Diversity is measured in
 GW of investment capacity of assets and transport flows.
@@ -183,7 +202,7 @@ GW of investment capacity of assets and transport flows.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NOA_BASE_TIME` | `3600` (in `server.sh`) | Time limit for barrier, in seconds: three times the expected 20 min (section 2). A safety net: it is better to let barrier stop at its tolerances (below). If it hits the limit, the solution may be poor or missing. |
+| `NOA_BASE_TIME` | `3600` | Time limit for barrier, in seconds: three times the expected 20 min (section 2). A safety net: it is better to let barrier stop at its tolerances (below). If it hits the limit, the solution may be poor or missing. |
 | `NOA_BAR_GAPSTOP` | Xpress automatic | Xpress `BARGAPSTOP`: the relative duality gap at which barrier counts as converged. Larger values stop earlier with a less accurate cost optimum, e.g. `1e-5`. |
 | `NOA_BAR_PRIMALSTOP` | Xpress automatic | Xpress `BARPRIMALSTOP`: the primal infeasibility tolerance. |
 | `NOA_BAR_DUALSTOP` | Xpress automatic | Xpress `BARDUALSTOP`: the dual infeasibility tolerance. |
@@ -194,8 +213,8 @@ GW of investment capacity of assets and transport flows.
 | Variable | Default | Meaning |
 |---|---|---|
 | `NOA_MODES` | `trajectory,pipeline` | Which experiments to run; `summary` only rebuilds the report from existing results. |
-| `NOA_CHECKPOINTS` | `15,30,45,60` | Trajectory: cumulative seconds per alternative at which the objective is recorded. Increasing. The last one is the reference (section 2). |
-| `NOA_LIMITS` | `30,60` | Pipeline: one whole run per value, with that many seconds per alternative. |
+| `NOA_CHECKPOINTS` | `30,60,120,180,300` | Trajectory: cumulative seconds per alternative at which the objective is recorded. Increasing. The last one is the time limit and the reference (section 2). |
+| `NOA_LIMITS` | `60` | Pipeline: one whole run per value, with that many seconds per alternative. |
 | `NOA_MAX_EXTRA` | `10` | If there is no feasible point at the last checkpoint or limit, the solve continues in extra slices of the first checkpoint's length (pipeline: the limit), at most this many. After that the run stops and the next run starts. |
 | `NOA_ALT_PRESOLVE` | `0` | Xpress `PRESOLVE` for the alternatives. Off by default: a solve stopped at a limit must leave the problem in its original form, so that the point and the basis match it. |
 | `NOA_RESTORE` | `basis` | How a run returns to the start. `basis` reloads the saved basis, or starts from a crash basis if none was saved. `rebuild` rebuilds the model and repeats barrier and crossover for every run, which costs the full base time each time. |
@@ -227,13 +246,13 @@ Everything is in `NOA_SERVER_OUT`.
 
 | File | Content |
 |---|---|
-| `report.md` | Readable summary: the base solve, the self-check, the trajectory tables and the pipeline table. |
+| `report.md` | Readable summary: the base solve, the self-check, the trajectory tables and the table of complete sets. |
 | `log.txt` | The full log. |
 | `base.csv` | The base solve: model size, barrier time, status and cost, the barrier point's largest violation, the feasibility tolerance used, the crossover limit and time, and whether a basis was saved. |
 | `selfcheck.txt` | The self-check results. |
 | `trajectory.csv` | One row per solve slice (columns below). |
 | `pipeline.csv` | The same columns, with `limit`. |
-| `summary.csv` | One row per method and limit, with the pipeline table's numbers. |
+| `summary.csv` | One row per complete set (method, run, limit), with the numbers of the table of sets. |
 | `points/*.csv` | Capacity (GW) per investment decision: the cost optimum and every alternative, per run. |
 
 The columns of `trajectory.csv` and `pipeline.csv` (`method,[limit,]alt,...`):
@@ -259,7 +278,8 @@ The columns of `trajectory.csv` and `pipeline.csv` (`method,[limit,]alt,...`):
   is long, and a short limit loses little. A "-" means no feasible point yet, which is
   typical for the first alternative when the starting basis is not primal feasible.
   "Improvement by the last checkpoint" shows how much the objective moved at all.
-- **Pipeline.** The things to compare between limits:
+- **Sets of alternatives.** One row per complete set: the trajectory set (5 min per
+  alternative with the defaults) and each pipeline set (1 min). The things to compare:
   - Total time.
   - "Stopped at the limit": how many alternatives were cut off.
   - "On budget": exact alternatives always use the whole budget, and cut-off ones
@@ -268,7 +288,7 @@ The columns of `trajectory.csv` and `pipeline.csv` (`method,[limit,]alt,...`):
     the range across the set, which measures how much of the space the set spans.
 
   A short limit is attractive if it saves much time while extent and pairwise distance
-  stay close to those of the longest limit.
+  stay close to those of the 5-minute set.
 
 ## 7. The self-check
 
@@ -288,15 +308,15 @@ point would be read wrongly.
 
 ## 8. Recipes: testing other things
 
-**Longer time limits for simplex.** See section 2 for the 1-minute default and its
-rule. For example, 10 minutes per alternative:
+**Longer time limits for simplex.** See section 2 for the 5-minute default. For example,
+10 minutes per alternative, compared with 5:
 ```bash
-NOA_CHECKPOINTS=60,120,300,600 NOA_LIMITS=300,600 ...
+NOA_CHECKPOINTS=60,120,300,600 NOA_LIMITS=300 ...
 ```
-This costs 2 x 10 x (600 + 900) s, about 8.5 h, plus barrier. Reduce `NOA_N_ALT` or run
-one method to fit the time you have.
+With 100 alternatives this costs 2 x 100 x (600 + 300) s, about 50 h, plus barrier.
+Lower `NOA_N_ALT` or run one method to fit the time you have.
 
-**One method, fewer alternatives.** `NOA_METHODS=Spores NOA_N_ALT=5`
+**One method, fewer alternatives.** `NOA_METHODS=Spores NOA_N_ALT=20`
 
 **Only one experiment.** `NOA_MODES=trajectory` (the tail question) or
 `NOA_MODES=pipeline` (the whole-set comparison).

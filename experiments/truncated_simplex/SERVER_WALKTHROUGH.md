@@ -78,7 +78,7 @@ less experiments/truncated_simplex/results/smoke_xpress/report.md
 setup works. Otherwise, stop here and send me the whole `smoke_xpress` folder,
 especially `log.txt`, `selfcheck.txt` and `base.csv`.
 
-## 3. Start the real run with the defaults (about 1.5 h)
+## 3. Start the real run with the defaults (about 21 h)
 
 Start it inside `tmux`, so it keeps running if the connection drops:
 
@@ -96,16 +96,28 @@ Without tmux, use
 | What | Default | Variable to change it |
 |---|---|---|
 | Methods | SPORES and HSJ | `NOA_METHODS` |
-| Alternatives per method | 10 | `NOA_N_ALT` |
+| Alternatives per method | 100 | `NOA_N_ALT` |
 | Cost budget | 20% above the cost optimum | `NOA_EPS` |
 | Barrier accuracy | Xpress's automatic tolerances | `NOA_BAR_GAPSTOP`, `NOA_BAR_PRIMALSTOP` |
 | Barrier time limit (safety net; expected about 20 min) | 3600 s | `NOA_BASE_TIME` |
 | Crossover iterations for the starting basis | 1 | `NOA_CROSSOVER_ITERS` |
-| Simplex progress recorded at | 15, 30, 45, 60 s per alternative | `NOA_CHECKPOINTS` |
-| Whole sets generated with | 30 s and 60 s per alternative | `NOA_LIMITS` |
+| Simplex time per alternative, with progress recorded at | 5 min: 30, 60, 120, 180, 300 s (this run is also the 5-minute set) | `NOA_CHECKPOINTS` |
+| Comparison set generated with | 60 s per alternative | `NOA_LIMITS` |
 | Bound for investments without a limit | 10 x their capacity at the cost optimum | `NOA_UB_FACTOR` |
 | Threads | Xpress's default | `NOA_THREADS` |
 | Results folder | `experiments/truncated_simplex/results/<case folder name>_server` | `NOA_SERVER_OUT` |
+
+So the run makes four sets of 100 alternatives:
+
+| Order | Set | Time |
+|---|---|---|
+| 1 | SPORES, 5 min per alternative (with checkpoints) | about 8.3 h |
+| 2 | HSJ, 5 min per alternative (with checkpoints) | about 8.3 h |
+| 3 | SPORES, 1 min per alternative | about 1.7 h |
+| 4 | HSJ, 1 min per alternative | about 1.7 h |
+
+With barrier, that is about 21 h, plus the time to check every point; see "What to
+watch for" below.
 
 Optional on the first run:
 
@@ -136,10 +148,10 @@ Replace `<case>` with the name of the case folder. The log lines, in order:
 | `barrier: ..., cost ..., largest violation ...` | barrier finished | about 20 min in |
 | `crossover (Xpress, at most 1 iterations): ...` then `basis saved ...` | the starting basis | right after barrier |
 | `self-check: ...` | the same checks as in the smoke test | right after |
-| `trajectory_Spores alt 1: 60.0 s, TIME_LIMIT, objective a -> b` | one alternative done | then about every minute |
-| `pipeline_Spores_30.0 alt ...`, `pipeline_Spores_60.0 alt ...` | the whole-set runs | after the trajectory |
-| the same for HSJ | | second half |
-| `report written to ...` | finished | about 1.5 h in |
+| `trajectory_Spores alt 1: 300.0 s, TIME_LIMIT, objective a -> b` | one alternative done | then about every 5 minutes, for about 8.3 h |
+| `trajectory_HSJ alt ...` | the same for HSJ | about 8.5 to 17 h in |
+| `pipeline_Spores_60.0 alt ...`, then `pipeline_HSJ_60.0 alt ...` | the 1-minute sets | about every minute, 17 to 21 h in |
+| `report written to ...` | finished | about 21 h in |
 
 What to watch for:
 
@@ -149,6 +161,14 @@ What to watch for:
 - **`no feasible point, run stopped`** means simplex did not repair it even with 10
   extra slices. That run stops and the next one starts. If it happens for every run,
   the next attempt should use more crossover iterations, e.g. `NOA_CROSSOVER_ITERS=100`.
+- **The time for checking points.** Every point is checked against all constraints,
+  about 1,200 times in total. After the first alternative, look at the `check_time`
+  column in `trajectory.csv`. A few seconds is fine. If it is a minute or more, the run
+  will take many hours longer: stop it (`Ctrl-C`) and restart with
+  `NOA_CHECK_FEAS=0`, or with fewer checkpoints, e.g. `NOA_CHECKPOINTS=60,300`.
+- **Results are written as the run goes,** so a run that is stopped keeps the
+  alternatives already finished. To get the report for them, run with
+  `NOA_MODES=summary` and the same `NOA_SERVER_OUT`.
 
 ## 5. When it is done
 
@@ -205,9 +225,9 @@ settings = [
     "NOA_DATA" => "/path/to/the/case",       # the only one you must change
     "NOA_SOLVER" => "xpress",
     "NOA_THREADS" => nothing,                 # nothing = keep the script's default
-    "NOA_N_ALT" => 10,
-    "NOA_CHECKPOINTS" => "15,30,45,60",
-    "NOA_LIMITS" => "30,60",
+    "NOA_N_ALT" => 100,
+    "NOA_CHECKPOINTS" => "30,60,120,180,300", # 5 min per alternative
+    "NOA_LIMITS" => "60",                     # the 1-minute comparison set
     "NOA_CROSSOVER_ITERS" => 1,
     ...
 ]
@@ -239,13 +259,14 @@ Common changes:
 
 | To | Set in the config file |
 |---|---|
-| Give simplex 2 min per alternative | `"NOA_CHECKPOINTS" => "30,60,90,120"`, `"NOA_LIMITS" => "60,120"` |
-| See what more than 1 min adds | `"NOA_CHECKPOINTS" => "15,30,60,120,300"` |
+| Give simplex 10 min per alternative | `"NOA_CHECKPOINTS" => "60,120,300,600"` (about twice the run time) |
+| Compare with another short limit, e.g. 2 min | `"NOA_LIMITS" => "120"` (or `"60,120"` for both) |
+| Fewer alternatives, shorter run | `"NOA_N_ALT" => 50` (about half the run time) |
 | Start from a better basis | `"NOA_CROSSOVER_ITERS" => 100` |
 | Solve barrier faster, less accurately | `"NOA_BAR_GAPSTOP" => 1e-5` |
 | Allow barrier more time | `"NOA_BASE_TIME" => 7200` |
 | Fix the number of threads | `"NOA_THREADS" => 32` |
-| Run one method, fewer alternatives | `"NOA_METHODS" => "Spores"`, `"NOA_N_ALT" => 5` |
+| Run one method only (half the run time) | `"NOA_METHODS" => "Spores"` |
 | Only the trajectory (or only the pipeline) | `"NOA_MODES" => "trajectory"` |
 | Skip the constraint check on every point | `"NOA_CHECK_FEAS" => 0` |
 | Write results elsewhere | `"NOA_SERVER_OUT" => "experiments/truncated_simplex/results/run2"` |
@@ -269,9 +290,8 @@ julia --project=experiments/truncated_simplex/server_env \
 ```
 
 Without the config file, the settings can also be set by hand: `ENV["NOA_..."] = "..."`
-for each one, then `include("experiments/truncated_simplex/server.jl")` and `main()`.
-In that case, set the three defaults `server.sh` normally provides:
-`NOA_SOLVER = "xpress"`, `NOA_UB_FACTOR = "10"` and `NOA_BASE_TIME = "3600"`.
+for each one you want to change, then `include("experiments/truncated_simplex/server.jl")`
+and `main()`. Anything not set gets the defaults above, which `server.jl` sets itself.
 
 ## If something goes wrong
 
