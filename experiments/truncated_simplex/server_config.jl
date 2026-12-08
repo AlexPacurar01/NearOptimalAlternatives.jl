@@ -57,7 +57,7 @@ settings = [
     "NOA_ALT_PRESOLVE" => 0,                  # Xpress PRESOLVE for the alternatives
     "NOA_RESTORE" => "basis",                 # "rebuild" re-solves barrier for every run
     "NOA_CHECK_FEAS" => 1,                    # 0 skips checking every point against all constraints
-    "NOA_FEAS_TOL" => 1e-5,                   # smallest tolerance of that check
+    "NOA_FEAS_TOL" => 1e-5,                   # smallest tolerance of that check (relative to each bound)
     "NOA_FEAS_FACTOR" => 1,                   # tolerance >= this x the barrier point's violation
     "NOA_SELFCHECK" => 1,
     "NOA_SELFCHECK_ITERS" => 50,

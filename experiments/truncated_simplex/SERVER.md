@@ -38,6 +38,9 @@ The script does four things.
    point the solver stopped at becomes the alternative.
 4. **Checks on every point.** Each point is checked against every constraint. It is
    accepted with the same accuracy as the barrier point:
+   - violations are measured relative to the size of each constraint's bound (absolute
+     for bounds up to 1), because solvers keep rows with a large right-hand side, like
+     the cost budget, feasible only to a relative accuracy;
    - the tolerance is `max(NOA_FEAS_TOL, NOA_FEAS_FACTOR x the barrier point's largest violation)`;
    - a point that is not feasible yet ("no point") is not used, and the solve continues.
 
@@ -224,7 +227,7 @@ GW of investment capacity of assets and transport flows.
 | Variable | Default | Meaning |
 |---|---|---|
 | `NOA_CHECK_FEAS` | `1` | Check every point against every constraint. On a very large model this takes time, which is recorded in `check_time` and not counted in the solve times. With `0`, every point the solver returns is accepted. |
-| `NOA_FEAS_TOL` | `1e-5` | Smallest absolute tolerance of that check. |
+| `NOA_FEAS_TOL` | `1e-5` | Smallest tolerance of that check, relative to each constraint's bound (absolute for bounds up to 1). |
 | `NOA_FEAS_FACTOR` | `1` | The tolerance is at least this factor times the barrier point's largest violation. |
 | `NOA_SELFCHECK` | `1` | Run the self-check (section 7) first. |
 | `NOA_SELFCHECK_ITERS` | `50` | Primal simplex iterations in the self-check. |

@@ -15,7 +15,8 @@
 #      for the others. If the basis is not primal feasible, primal simplex first
 #      restores feasibility. The point the solver stopped at is used; it is checked
 #      against every constraint with the accuracy of the barrier point (tolerance
-#      NOA_FEAS_TOL, or NOA_FEAS_FACTOR x the barrier point's largest violation if larger).
+#      NOA_FEAS_TOL, or NOA_FEAS_FACTOR x the barrier point's largest violation if larger;
+#      violations are relative to each constraint's bound, absolute for bounds up to 1).
 #
 # There is no exact optimum to compare with, so precision is measured against the
 # longest time given:
@@ -95,8 +96,14 @@ nrows(opt) = SOLVER == "highs" ? Int(HiGHS.Highs_getNumRow(opt)) :
 ncols(opt) = SOLVER == "highs" ? Int(HiGHS.Highs_getNumCol(opt)) :
              Int(MOI.get(opt, MOI.RawOptimizerAttribute("ORIGINALCOLS")))
 
+"""
+The module that holds Xpress's C functions (XPRSgetbasis, ...): `Xpress.Lib` in older
+versions of Xpress.jl, the `Xpress` module itself in newer ones.
+"""
+xlib() = isdefined(Xpress, :Lib) ? getfield(Xpress, :Lib) : Xpress
+
 "Whether this Xpress can run crossover on a given solution (XPRScrossoverlpsol)."
-xpress_crossover_lpsol() = SOLVER == "xpress" && isdefined(Xpress.Lib, :XPRScrossoverlpsol)
+xpress_crossover_lpsol() = SOLVER == "xpress" && isdefined(xlib(), :XPRScrossoverlpsol)
 
 "Set an Xpress control if this version has it; report and continue if not."
 function try_control!(opt, name, value)
@@ -123,7 +130,7 @@ function raw_solution(model)
     else
         # XPRSgetlpsol returns the current LP solution, also when a solve was stopped. It
         # is deprecated in Xpress 9 but still present; the newer functions are the fallback.
-        L = Xpress.Lib
+        L = xlib()
         if isdefined(L, :XPRSgetlpsol)
             ret = c_call(L.XPRSgetlpsol, opt, x, C_NULL, dual, C_NULL)
             ret == 0 || error("XPRSgetlpsol returned $ret")
@@ -150,7 +157,7 @@ function get_basis(model)
         if SOLVER == "highs"
             c_call(HiGHS.Highs_getBasis, opt, c, r) >= 0 || return nothing
         else
-            c_call(Xpress.Lib.XPRSgetbasis, opt, r, c) == 0 || return nothing
+            c_call(xlib().XPRSgetbasis, opt, r, c) == 0 || return nothing
         end
         nb = count(==(BASIC), c) + count(==(BASIC), r)
         if nb != m
@@ -177,7 +184,7 @@ function load_basis!(model, basis)
         c_call(HiGHS.Highs_clearSolver, opt)
         c_call(HiGHS.Highs_setBasis, opt, basis.cols, rows) >= 0 || error("Highs_setBasis failed")
     else
-        c_call(Xpress.Lib.XPRSloadbasis, opt, rows, basis.cols) == 0 || error("XPRSloadbasis failed")
+        c_call(xlib().XPRSloadbasis, opt, rows, basis.cols) == 0 || error("XPRSloadbasis failed")
     end
 end
 
@@ -235,7 +242,7 @@ function crossover_basis!(model)
         ret = c_call(HiGHS.Highs_crossover, opt, n, m, x, cd, dual)
         say("crossover (HiGHS): return code $ret")
     else
-        L = Xpress.Lib
+        L = xlib()
         lim = CROSSOVER_ITERS == "" ? 2147483645 : parse(Int, CROSSOVER_ITERS)
         MOI.set(opt, MOI.RawOptimizerAttribute("CROSSOVERITERLIMIT"), lim)
         # Only the basis is wanted: skip the simplex clean-up that normally follows
@@ -262,10 +269,24 @@ iterations(model) =
         end
     end
 
-"Largest constraint or bound violation of the full point `x`."
+"The size of a constraint's bound (right-hand side), at least 1."
+function bound_scale(con)
+    s = constraint_object(con).set
+    b = s isa MOI.LessThan ? s.upper : s isa MOI.GreaterThan ? s.lower :
+        s isa MOI.EqualTo ? s.value :
+        s isa MOI.Interval ? maximum(filter(isfinite, [abs(s.lower), abs(s.upper)]); init = 0.0) : 0.0
+    return max(1.0, isfinite(b) ? abs(b) : 1.0)
+end
+
+"""
+Largest constraint or bound violation of the full point `x`, relative to the size of
+each constraint's bound (absolute for bounds of at most 1). Solvers keep rows feasible to
+a relative accuracy, so a row with a large right-hand side, such as the cost budget
+(about 1e8), can be off by more than an absolute tolerance at a correct point.
+"""
 function max_violation(model, x)
     rep = primal_feasibility_report(v -> x[index(v).value], model; atol = 1e-9)
-    return isempty(rep) ? 0.0 : maximum(values(rep))
+    return isempty(rep) ? 0.0 : maximum(v / bound_scale(c) for (c, v) in rep)
 end
 
 "Read the solver's current point: through JuMP when it has one, else directly."
@@ -545,16 +566,21 @@ function self_check!(ref)
         ": status $(a.status), $(round(a.time; digits = 2)) s")
     note(!isnan(a.f), "the stopped point can be read")
     feasible = a.viol <= st.tol
-    note(feasible, "the stopped point satisfies all constraints (largest violation $(a.viol), " *
-        "tolerance $(st.tol))" * (feasible ? "" :
+    isnan(a.f) || note(feasible, "the stopped point satisfies all constraints (largest relative " *
+        "violation $(a.viol), tolerance $(st.tol))" * (feasible ? "" :
          "; the starting basis is not primal feasible yet, so primal simplex first restores " *
          "feasibility and the first checkpoints may have no point"))
     feasible && note(a.f <= a.f0 + 1e-9 * abs(a.f0), "objective $(a.f0) -> $(a.f)")
     if length(res) == 2
         b = res[2]
-        note(isapprox(a.f, b.f; rtol = 1e-9, atol = 1e-9) || isapprox(a.viol, b.viol; rtol = 1e-9),
-            "reloading the basis repeats the solve (objective $(a.f) and $(b.f), " *
-            "violation $(a.viol) and $(b.viol), iterations $(a.its) and $(b.its))")
+        if isnan(a.f) || isnan(b.f)
+            note(nothing, "reloading the basis could not be compared: no point to compare " *
+                "(iterations $(a.its) and $(b.its))")
+        else
+            note(isapprox(a.f, b.f; rtol = 1e-9, atol = 1e-9) && isapprox(a.viol, b.viol; rtol = 1e-6, atol = 1e-12),
+                "reloading the basis repeats the solve (objective $(a.f) and $(b.f), " *
+                "violation $(a.viol) and $(b.viol), iterations $(a.its) and $(b.its))")
+        end
     end
     isnan(a.f) && note(nothing, "no point after $SELFCHECK_ITERS iterations: the solver has none " *
         "while it is still looking for a feasible basis; checkpoints before it finds one show no point")
