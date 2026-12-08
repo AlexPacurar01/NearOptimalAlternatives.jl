@@ -248,15 +248,34 @@ function crossover_basis!(model)
         # Only the basis is wanted: skip the simplex clean-up that normally follows
         # crossover (primal simplex runs later, per alternative).
         try_control!(opt, "ALGAFTERCROSSOVER", 0)
+        # Crossover on the original problem. If Xpress presolves it, the problem is left
+        # in presolved form (fewer columns), and the model changes that follow fail
+        # ("Invalid column number passed to XPRSchgbounds"). The alternatives run without
+        # presolve anyway (NOA_ALT_PRESOLVE), and prepare sets that value afterwards.
+        try_control!(opt, "PRESOLVE", 0)
         st = Ref{Cint}(0)
         r1 = c_call(L.XPRSloadlpsol, opt, x, C_NULL, dual, C_NULL, st)
         r2 = c_call(L.XPRScrossoverlpsol, opt, st)
         say("crossover (Xpress, at most $lim iterations): load returned $r1, crossover " *
-            "returned $r2, status $(st[])")
+            "returned $r2, status $(st[]); presolve state $(presolve_state(opt))")
         MOI.set(opt, MOI.RawOptimizerAttribute("CROSSOVERITERLIMIT"), 2147483645)
+        # The basis is always reported for the original problem, so read it first.
+        basis = get_basis(model)
+        # Then make sure the problem is back in its original form for later changes.
+        rp = c_call(L.XPRSpostsolve, opt)
+        say("postsolve returned $rp; presolve state $(presolve_state(opt))")
+        return basis
     end
     return get_basis(model)
 end
+
+"Xpress's PRESOLVESTATE attribute, for the log (0 or 1 is the original problem)."
+presolve_state(opt) =
+    try
+        MOI.get(opt, MOI.RawOptimizerAttribute("PRESOLVESTATE"))
+    catch
+        "unknown"
+    end
 
 iterations(model) =
     try
