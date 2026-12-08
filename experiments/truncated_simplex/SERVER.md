@@ -6,7 +6,8 @@ change it to test other things.
 
 For the first session on the server (clone, smoke test, first real run), follow
 [SERVER_WALKTHROUGH.md](SERVER_WALKTHROUGH.md). It also shows how to run everything from
-the Julia REPL instead of bash.
+the Julia REPL instead of bash, with all settings in one file,
+[server_config.jl](server_config.jl).
 
 ## 1. What the experiment tests
 

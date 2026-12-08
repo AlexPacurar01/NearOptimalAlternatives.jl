@@ -193,54 +193,85 @@ Pkg.add("Xpress")      # only the first time
 Pkg.precompile()
 ```
 
-**Smoke test**, in a fresh Julia session:
+**Settings: one config file.** All settings are in
+[server_config.jl](server_config.jl), with the same defaults as `server.sh` and a
+comment on each. To configure a run, edit the values in that file. The `settings`
+list at the top looks like this:
 
 ```julia
-import TulipaEnergyModel as TEM
-ENV["NOA_SOLVER"] = "xpress"        # these three are what server.sh sets by default;
-ENV["NOA_UB_FACTOR"] = "10"         # without them the script uses HiGHS and
-ENV["NOA_BASE_TIME"] = "3600"       # requires bounds on every investment
-ENV["NOA_DATA"] = joinpath(pkgdir(TEM), "test", "inputs", "Norse")
-ENV["NOA_N_ALT"] = "3"
-ENV["NOA_CHECKPOINTS"] = "1,2"
-ENV["NOA_LIMITS"] = "1"
-ENV["NOA_SERVER_OUT"] = "experiments/truncated_simplex/results/smoke_xpress"
-ENV["NOA_OVERWRITE"] = "1"
-include("experiments/truncated_simplex/server.jl")
-main()
+SMOKE = false                                 # true = the smoke test on Norse
+
+settings = [
+    "NOA_DATA" => "/path/to/the/case",       # the only one you must change
+    "NOA_SOLVER" => "xpress",
+    "NOA_THREADS" => nothing,                 # nothing = keep the script's default
+    "NOA_N_ALT" => 10,
+    "NOA_CHECKPOINTS" => "15,30,45,60",
+    "NOA_LIMITS" => "30,60",
+    "NOA_CROSSOVER_ITERS" => 1,
+    ...
+]
 ```
 
-**Real run with the defaults**, in a new Julia session:
+**Smoke test:** set `SMOKE = true` in the file. It then uses Norse, 3 alternatives
+and 1–2 s limits, and writes to `results/smoke_xpress`. In a fresh Julia session:
 
 ```julia
-ENV["NOA_SOLVER"] = "xpress"
-ENV["NOA_UB_FACTOR"] = "10"
-ENV["NOA_BASE_TIME"] = "3600"
-ENV["NOA_DATA"] = "/path/to/the/case"
-# optional: ENV["NOA_THREADS"] = "32"; ENV["NOA_BAR_GAPSTOP"] = "1e-6"
-include("experiments/truncated_simplex/server.jl")
-main()
+include("experiments/truncated_simplex/server_config.jl")
 ```
 
-Things to know when running from Julia:
+**Real run with the defaults:** set `SMOKE = false` and `NOA_DATA` to the case
+folder. Then, in a **new** Julia session:
 
-- **Set `ENV` before `include`.** The settings are read once, when the file is included.
-  To run with other settings, **start a new Julia session**. Changing `ENV` and
-  including again in the same session does not work reliably.
-- **Set the three defaults of `server.sh` yourself:** `NOA_SOLVER`, `NOA_UB_FACTOR` and
-  `NOA_BASE_TIME`, as above. Without `NOA_SOLVER = "xpress"` the script uses HiGHS.
-- **`include` only loads the code; `main()` starts the run.**
-- **There is no `log.txt`:** the log goes to the REPL. Everything else (`report.md`,
-  the CSV files, `selfcheck.txt`, `base.csv`) is written the same way.
-- **Run the REPL inside `tmux`** so the run survives a dropped connection (step 3).
+```julia
+include("experiments/truncated_simplex/server_config.jl")
+```
 
-The same without the REPL, as one shell command, which also writes the log:
+**Another configuration:** copy the file, e.g. to `config_run2.jl`, so you keep a record
+of what each run used. Change the values, and give it its own `NOA_SERVER_OUT`. Run it
+in a new session:
+
+```julia
+include("experiments/truncated_simplex/config_run2.jl")
+```
+
+Common changes:
+
+| To | Set in the config file |
+|---|---|
+| Give simplex 2 min per alternative | `"NOA_CHECKPOINTS" => "30,60,90,120"`, `"NOA_LIMITS" => "60,120"` |
+| See what more than 1 min adds | `"NOA_CHECKPOINTS" => "15,30,60,120,300"` |
+| Start from a better basis | `"NOA_CROSSOVER_ITERS" => 100` |
+| Solve barrier faster, less accurately | `"NOA_BAR_GAPSTOP" => 1e-5` |
+| Allow barrier more time | `"NOA_BASE_TIME" => 7200` |
+| Fix the number of threads | `"NOA_THREADS" => 32` |
+| Run one method, fewer alternatives | `"NOA_METHODS" => "Spores"`, `"NOA_N_ALT" => 5` |
+| Only the trajectory (or only the pipeline) | `"NOA_MODES" => "trajectory"` |
+| Skip the constraint check on every point | `"NOA_CHECK_FEAS" => 0` |
+| Write results elsewhere | `"NOA_SERVER_OUT" => "experiments/truncated_simplex/results/run2"` |
+
+Things to know:
+
+- **Use a new Julia session for every run.** The settings are read once, when the
+  script loads. Running a config twice in one session stops with an error that says so.
+- **Only the config file counts:** `NOA_*` variables exported in the shell are ignored.
+  The settings it uses are printed at the start.
+- **There is no `log.txt` when running from the REPL:** the log goes to the screen.
+  Everything else (`report.md`, the CSV files, `selfcheck.txt`, `base.csv`) is written
+  the same way.
+- **Run the REPL inside `tmux`,** so the run survives a dropped connection (step 3).
+
+The same without the REPL, as one shell command that also keeps a log:
 
 ```bash
-NOA_SOLVER=xpress NOA_UB_FACTOR=10 NOA_BASE_TIME=3600 NOA_DATA=/path/to/the/case \
-  julia --project=experiments/truncated_simplex/server_env experiments/truncated_simplex/server.jl \
-  2>&1 | tee run_log.txt
+julia --project=experiments/truncated_simplex/server_env \
+  experiments/truncated_simplex/server_config.jl 2>&1 | tee run_log.txt
 ```
+
+Without the config file, the settings can also be set by hand: `ENV["NOA_..."] = "..."`
+for each one, then `include("experiments/truncated_simplex/server.jl")` and `main()`.
+In that case, set the three defaults `server.sh` normally provides:
+`NOA_SOLVER = "xpress"`, `NOA_UB_FACTOR = "10"` and `NOA_BASE_TIME = "3600"`.
 
 ## If something goes wrong
 
