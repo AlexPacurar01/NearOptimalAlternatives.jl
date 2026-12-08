@@ -4,6 +4,10 @@ This guide explains how to run `server.sh` / `server.jl` on a large energy-syste
 with Xpress, what the script does, every setting it accepts, what it writes, and how to
 change it to test other things.
 
+For the first session on the server (clone, smoke test, first real run), follow
+[SERVER_WALKTHROUGH.md](SERVER_WALKTHROUGH.md). It also shows how to run everything from
+the Julia REPL instead of bash.
+
 ## 1. What the experiment tests
 
 Near-optimal alternatives (SPORES and HSJ) are found by solving one LP per alternative.

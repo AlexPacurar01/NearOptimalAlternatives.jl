@@ -14,6 +14,19 @@ The package side is the `time_limit_per_alternative` keyword of
 solver-specific limits such as an iteration limit. The script `run.jl`
 measures what it buys on a TulipaEnergyModel case.
 
+> **Which script to use**
+>
+> | Case and solver | Script | Guide |
+> |---|---|---|
+> | Large case that cannot be solved exactly, with **Xpress** (the server) | `server.sh` / `server.jl` | [SERVER_WALKTHROUGH.md](SERVER_WALKTHROUGH.md) for the first run, [SERVER.md](SERVER.md) for details |
+> | Small case (e.g. Norse) with HiGHS or Gurobi, compared against exact solves | `run.jl` | this README |
+>
+> `run.jl` does not support Xpress. It relies on NOA reading the point of a solve
+> stopped at a limit, and Xpress.jl reports such a solve as having no solution, so
+> NOA would finish every solve without the limit. `server.jl` reads the point from
+> Xpress directly instead. Its environment (`server_env`) also uses TulipaEnergyModel
+> 0.23, the latest data format; `run.jl` uses 0.22 for the paper's Norse data.
+
 ## What the script measures
 
 For each modelling method (SPORES and HSJ by default) and each solver
@@ -74,7 +87,7 @@ All settings are environment variables, and all are optional.
 | `NOA_CONFIGS` | `default,primal,reltime:0.1,reltime:0.25,reltime:0.5,reliter:0.1,reliter:0.25` | Configurations, run in this order. |
 | `NOA_N_ALT` | `10` | Alternatives per run. |
 | `NOA_EPS` | `0.2` | Optimality gap: alternatives may cost up to 20% more than the optimum. |
-| `NOA_SOLVER` | `highs` | `highs` or `gurobi`. |
+| `NOA_SOLVER` | `highs` | `highs` or `gurobi`. For Xpress, use `server.sh` (see the box at the top). |
 | `NOA_THREADS` | solver default | Gurobi threads. Fix it so timings are comparable. |
 | `NOA_BASE_ALGO` | `default` | Algorithm for the cost-optimal solve. `ipm` is barrier with crossover, often faster on large cases. `ipm_nox` is barrier without crossover: there is then no basis, so the first alternative's simplex solve starts cold. |
 | `NOA_BASE_TIME` | `86400` | Time limit in seconds for every exact solve. |

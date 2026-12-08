@@ -665,7 +665,12 @@ function summarize_server()
 end
 
 # --- main ----------------------------------------------------------------------------
-if abspath(PROGRAM_FILE) == @__FILE__
+"""
+Run the experiment with the settings read when this file was included. From the Julia
+REPL: set the NOA_* variables in `ENV`, `include` this file, then call `main()`. The
+settings are fixed at include time, so use a new Julia session for other settings.
+"""
+function main()
     if MODES != ["summary"]
         for f in ("trajectory.csv", "pipeline.csv", "base.csv", "selfcheck.txt")
             isfile(joinpath(OUT, f)) || continue
@@ -690,4 +695,9 @@ if abspath(PROGRAM_FILE) == @__FILE__
         end
     end
     summarize_server()
+end
+
+# Run when started as a script (julia server.jl), not when included from the REPL.
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
 end
