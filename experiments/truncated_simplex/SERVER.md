@@ -151,6 +151,16 @@ alternatives.
   environment, `experiments/truncated_simplex/server_env`, which pins
   TulipaEnergyModel 0.23. The rest of `experiments/truncated_simplex` uses 0.22 for the
   paper's Norse data.
+- **Profiles in wide format** are prepared automatically. If the case has a
+  `profiles-wide.csv` (columns `milestone_year`, `timestep` and one per profile) and no
+  representative-period tables, the script first does what the case's owners do with
+  TulipaClustering:
+  1. drop the index column `column000`;
+  2. convert the profiles to Tulipa's long `profiles` table;
+  3. build one representative period over the whole horizon (`dummy_cluster!`).
+
+  Then Tulipa fills in its defaults as usual. The log says `profiles in wide format:
+  ...` when this happens. Set `NOA_WIDE_PROFILES=0` to skip it.
 - **Internet on the first run.** `server.sh` installs the environment and adds the
   Xpress.jl package to it. If the server has no internet, run `server.sh smoke` once
   on a machine that has it, with the same depot (`JULIA_DEPOT_PATH`).
@@ -190,6 +200,7 @@ All settings are environment variables. Defaults are in brackets.
 | `NOA_N_ALT` | `100` | Alternatives per method and run. |
 | `NOA_EPS` | `0.2` | Optimality gap: the budget is (1 + eps) x the barrier cost. |
 | `NOA_UB_FACTOR` | `10` | SPORES needs an upper bound on every investment. A decision without one gets this factor times its capacity at the cost optimum (or times the largest capacity if it is 0). Set it to empty to require bounds in the data. Must be at least 1. |
+| `NOA_WIDE_PROFILES` | `1` | Prepare profiles in wide format (`profiles-wide.csv`) with TulipaClustering before building the model (section 3). `0` skips it. |
 
 Integer investment decisions are relaxed to continuous ones. Diversity is measured in
 GW of investment capacity of assets and transport flows.
@@ -229,6 +240,7 @@ GW of investment capacity of assets and transport flows.
 | `NOA_CHECK_FEAS` | `1` | Check every point against every constraint. On a very large model this takes time, which is recorded in `check_time` and not counted in the solve times. With `0`, every point the solver returns is accepted. |
 | `NOA_FEAS_TOL` | `1e-5` | Smallest tolerance of that check, relative to each constraint's bound (absolute for bounds up to 1). |
 | `NOA_FEAS_FACTOR` | `1` | The tolerance is at least this factor times the barrier point's largest violation. |
+| `NOA_MAX_BASE_VIOL` | `1e-3` | The run stops if the barrier point violates the constraints by more than this (relative): barrier did not converge, so its cost cannot set the budget. |
 | `NOA_SELFCHECK` | `1` | Run the self-check (section 7) first. |
 | `NOA_SELFCHECK_ITERS` | `50` | Primal simplex iterations in the self-check. |
 | `NOA_FORCE_RAW` | `0` | `1` always reads points directly from the solver, even when JuMP has them (used to test that path with HiGHS). |
@@ -379,6 +391,8 @@ the same.
 | `Pkg.add("Xpress")` fails | Xpress.jl cannot find the library. Check `XPRESSDIR`; the error shows the path it tried. |
 | `SPORES needs an upper bound on every investment` | `NOA_UB_FACTOR` is empty and the data has unbounded investments. Set `NOA_UB_FACTOR=10`. |
 | `barrier (...) gave no solution` | Barrier hit `NOA_BASE_TIME` without a usable point. Raise the time, or loosen `NOA_BAR_GAPSTOP` / `NOA_BAR_PRIMALSTOP` so it converges in time. |
+| `the barrier point violates the constraints by ...` | Barrier stopped without converging. Give it more time (`NOA_BASE_TIME`) or a tighter `NOA_BAR_PRIMALSTOP`, and look at the barrier status in the message. |
+| `DataValidationException ... milestone_year ... rep_periods_data` | The representative-period tables are missing or old. If the case has wide profiles, check that the file is called `profiles-wide.csv`, so the preparation step finds it. |
 | `the solution read directly from xpress does not match JuMP's` | The direct reader maps columns wrongly for this Xpress.jl version. Send `log.txt`; the run cannot continue safely. |
 | `no basis: every run starts primal simplex from a crash basis` | Crossover gave no basis. The run continues, but the first alternatives start without a warm start. See `log.txt` for the crossover return codes. |
 | `no feasible point, run stopped` | Primal simplex did not restore feasibility within the last checkpoint plus `NOA_MAX_EXTRA` extra slices. Use longer checkpoints or limits, more crossover iterations, or a higher `NOA_MAX_EXTRA`. |

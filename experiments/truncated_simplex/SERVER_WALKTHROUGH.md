@@ -26,8 +26,10 @@ git --version
   license file is not in the default place, also set `XPAUTH_PATH=/path/to/xpauth.xpr`.
 - **Internet:** the first setup downloads the Julia packages, so the server needs
   internet access for step 2.
-- **The case:** the folder with the Tulipa input CSV files. It must be in the format of
-  TulipaEnergyModel 0.23, the latest release.
+- **The case:** the folder with the Tulipa input CSV files, in the format of
+  TulipaEnergyModel 0.23, the latest release. Profiles in wide format
+  (`profiles-wide.csv`) are converted automatically with TulipaClustering, including one
+  representative period for the whole horizon, as in the case owners' own workflow.
 
 ## 1. Get the code (2 min)
 
@@ -300,7 +302,8 @@ and `main()`. Anything not set gets the defaults above, which `server.jl` sets i
 | `XPRESSDIR is not set` | Step 0 |
 | The setup fails at `Pkg.add("Xpress")` | `XPRESSDIR` points to the wrong folder, or the server has no internet |
 | An Xpress license error | Set `XPAUTH_PATH` to the license file |
-| `DataValidationException` right at the start | The case is not in TulipaEnergyModel 0.23 format |
+| `DataValidationException` right at the start | The case is not in TulipaEnergyModel 0.23 format, or its wide profiles were not found: the file must be `profiles-wide.csv` |
+| `the barrier point violates the constraints by ...` | Barrier did not converge: raise `NOA_BASE_TIME` or tighten `NOA_BAR_PRIMALSTOP` |
 | `SPORES needs an upper bound` | `NOA_UB_FACTOR` was set to empty; remove that setting |
 | `barrier (...) gave no solution` | Barrier hit the 1 h limit: raise `NOA_BASE_TIME`, or loosen `NOA_BAR_GAPSTOP` |
 | `does not match JuMP's` | The direct point reader does not fit this Xpress.jl version: send me `log.txt` |

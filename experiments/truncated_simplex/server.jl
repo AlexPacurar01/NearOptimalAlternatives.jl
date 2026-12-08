@@ -57,6 +57,9 @@ const RESTORE = env("NOA_RESTORE", "basis")
 const CHECK_FEAS = env("NOA_CHECK_FEAS", "1") == "1"
 const FEAS_TOL = parse(Float64, env("NOA_FEAS_TOL", "1e-5"))
 const FEAS_FACTOR = parse(Float64, env("NOA_FEAS_FACTOR", "1"))
+# The barrier point may violate the constraints at most this much (relative); above it,
+# barrier did not converge and the run stops (the tolerance would be meaningless).
+const MAX_BASE_VIOL = parse(Float64, env("NOA_MAX_BASE_VIOL", "1e-3"))
 const ALT_PRESOLVE = parse(Int, env("NOA_ALT_PRESOLVE", "0"))   # Xpress PRESOLVE for the alternatives
 const MAX_EXTRA = parse(Int, env("NOA_MAX_EXTRA", "10"))
 const SELFCHECK = env("NOA_SELFCHECK", "1") == "1"
@@ -395,6 +398,11 @@ function prepare()
     x0 = x[capidx]
     base_viol = CHECK_FEAS ? max_violation(model, x) : 0.0
     say(@sprintf("barrier: %s, cost %.8g, largest violation %.3g, %.0f s", status, cost, base_viol, tb))
+    base_viol > MAX_BASE_VIOL && error(
+        @sprintf("the barrier point violates the constraints by %.3g (relative; limit NOA_MAX_BASE_VIOL = %g): ", base_viol, MAX_BASE_VIOL) *
+        "barrier did not converge (status $status), so its cost cannot set the budget. " *
+        "Give barrier more time (NOA_BASE_TIME) or tighter tolerances (NOA_BAR_PRIMALSTOP), " *
+        "and check the solver log.")
 
     # 2. truncated crossover, for a basis only
     basis = nothing

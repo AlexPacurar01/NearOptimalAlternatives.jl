@@ -99,6 +99,9 @@ elseif SOLVER == "gurobi"
 else
     @eval using Xpress
 end
+# For cases with profiles in wide format (see prepare_wide_profiles!). Only the server
+# environment has it; the Norse experiments do not need it.
+Base.find_package("TulipaClustering") === nothing || @eval import TulipaClustering
 
 function make_optimizer()
     if SOLVER == "highs"
@@ -178,6 +181,35 @@ end
 
 # --- model -----------------------------------------------------------------
 """
+Prepare a case whose profiles come in wide format: a table `profiles_wide` (file
+`profiles-wide.csv`) with columns `milestone_year`, `timestep` and one column per profile,
+and without the representative-period tables. These are the steps the case's owners use
+before Tulipa fills in defaults:
+
+1. drop the index column `column000` that an export may have added;
+2. turn the wide profiles into Tulipa's long `profiles` table (TulipaClustering);
+3. build one representative period covering the whole horizon (`dummy_cluster!`), which
+   creates the representative-period tables with a `milestone_year` column.
+
+Does nothing if there is no `profiles_wide` table, or if NOA_WIDE_PROFILES=0.
+"""
+function prepare_wide_profiles!(con)
+    tables = [r.table_name for r in DBInterface.execute(con, "SELECT table_name FROM information_schema.tables")]
+    ("profiles_wide" in tables && env("NOA_WIDE_PROFILES", "1") != "0") || return
+    isdefined(Main, :TulipaClustering) ||
+        error("the case has profiles in wide format (profiles_wide), which needs the package " *
+              "TulipaClustering: run with the server environment (server_env)")
+    say("profiles in wide format: converting them and building one representative period (TulipaClustering)")
+    DBInterface.execute(con, "ALTER TABLE profiles_wide DROP COLUMN IF EXISTS column000")
+    TulipaClustering.transform_wide_to_long!(con, "profiles_wide", "profiles";
+        exclude_columns = ["milestone_year", "timestep"])
+    DBInterface.execute(con,
+        "CREATE OR REPLACE TABLE profiles AS FROM profiles ORDER BY profile_name, milestone_year, timestep")
+    TulipaClustering.dummy_cluster!(con;
+        layout = TulipaClustering.ProfilesTableLayout(year = :milestone_year))
+end
+
+"""
 Build the Tulipa case and relax integrality; `add_capacity_variables!` solves it.
 Returns the model, the investment variables, a label for each, and the capacity per
 unit in GW.
@@ -185,6 +217,7 @@ unit in GW.
 function load_case()
     con = DBInterface.connect(DuckDB.DB)
     TIO.read_csv_folder(con, DATA)
+    prepare_wide_profiles!(con)
     TEM.populate_with_defaults!(con)
     ep = TEM.EnergyProblem(con)
     TEM.create_model!(ep)
