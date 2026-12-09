@@ -163,11 +163,11 @@ What to watch for:
 - **`no feasible point, run stopped`** means simplex did not repair it even with 10
   extra slices. That run stops and the next one starts. If it happens for every run,
   the next attempt should use more crossover iterations, e.g. `NOA_CROSSOVER_ITERS=100`.
-- **The time for checking points.** Every point is checked against all constraints,
-  about 1,200 times in total. After the first alternative, look at the `check_time`
-  column in `trajectory.csv`. A few seconds is fine. If it is a minute or more, the run
-  will take many hours longer: stop it (`Ctrl-C`) and restart with
-  `NOA_CHECK_FEAS=0`, or with fewer checkpoints, e.g. `NOA_CHECKPOINTS=60,300`.
+- **The time for checking points.** Every point is read and checked, about 1,200 times
+  in total. The default check asks Xpress how many constraints the point violates, which
+  is cheap. After the first alternative, look at the `check_time` column in
+  `trajectory.csv`: a few seconds is fine. In the self-check, the line "the solver's own
+  feasibility report agrees with the full check" should be PASS.
 - **Results are written as the run goes,** so a run that is stopped keeps the
   alternatives already finished. To get the report for them, run with
   `NOA_MODES=summary` and the same `NOA_SERVER_OUT`.
@@ -270,7 +270,7 @@ Common changes:
 | Fix the number of threads | `"NOA_THREADS" => 32` |
 | Run one method only (half the run time) | `"NOA_METHODS" => "Spores"` |
 | Only the trajectory (or only the pipeline) | `"NOA_MODES" => "trajectory"` |
-| Skip the constraint check on every point | `"NOA_CHECK_FEAS" => 0` |
+| Check every constraint of every point in Julia (slow on large models) | `"NOA_CHECK_FEAS" => "full"` |
 | Write results elsewhere | `"NOA_SERVER_OUT" => "experiments/truncated_simplex/results/run2"` |
 
 Things to know:

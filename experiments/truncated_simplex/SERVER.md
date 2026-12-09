@@ -36,13 +36,23 @@ The script does four things.
    because only the objective changes. If the starting basis is not primal feasible,
    primal simplex first restores feasibility. Every solve has a time limit, and the
    point the solver stopped at becomes the alternative.
-4. **Checks on every point.** Each point is checked against every constraint. It is
-   accepted with the same accuracy as the barrier point:
-   - violations are measured relative to the size of each constraint's bound (absolute
-     for bounds up to 1), because solvers keep rows with a large right-hand side, like
-     the cost budget, feasible only to a relative accuracy;
-   - the tolerance is `max(NOA_FEAS_TOL, NOA_FEAS_FACTOR x the barrier point's largest violation)`;
-   - a point that is not feasible yet ("no point") is not used, and the solve continues.
+4. **Checks on every point.** A point is used only if it is feasible:
+   - **By default (`NOA_CHECK_FEAS=solver`)**, the solver is asked how many constraints
+     the point violates (Xpress: `PRIMALINFEAS`), and it must be 0. This is cheap.
+   - **With `NOA_CHECK_FEAS=full`**, every constraint is evaluated in Julia instead.
+     That is exact, but takes about 30 s per point on a model with 15 million
+     constraints. The point is then accepted with the same accuracy as the barrier
+     point: up to `max(NOA_FEAS_TOL, NOA_FEAS_FACTOR x the barrier point's largest
+     violation)`.
+   - **Violations are relative to each row's size:** the largest of 1, its bound and its
+     activity (the sum of |coefficient x value|). Solvers measure feasibility this way:
+     an energy balance with right-hand side 0 but terms of thousands of MW is measured
+     against those terms.
+   - **The barrier point itself is always checked in full**, once. If barrier did not
+     report OPTIMAL and its point violates a constraint by more than `NOA_MAX_BASE_VIOL`,
+     the run stops; with OPTIMAL, a large violation only gives a warning that names the
+     constraint.
+   - A point that is not feasible yet ("no point") is not used, and the solve continues.
 
 There is no exact optimum to compare with, so the measurements are relative.
 
@@ -100,15 +110,15 @@ early, the trajectories of both methods are then already complete.
 | Crossover, 1 iteration, and the self-check | seconds |
 | Trajectories | 2 x 100 x 300 s = 16.7 h |
 | Pipelines | 2 x 100 x 60 s = 3.3 h |
-| Feasibility checks of every point (6 per alternative) | extra, depending on model size (in `check_time`) |
-| **Total** | **about 20.5 h**, plus building the model and the checks |
+| Reading and checking every point (6 per alternative) | a few seconds each with the default check (in `check_time`) |
+| **Total** | **about 20.5 h**, plus building the model |
 
 An alternative that reaches its optimum before the limit takes less time, so the real
-total can be lower. The feasibility checks can make it longer. On a very large model
-one check may take a minute or more, and there are 1,200 of them, which could add many
-hours. Look at `check_time` in `trajectory.csv` after the first alternatives. If it is
-large, restart with `NOA_CHECK_FEAS=0`, or with fewer checkpoints, e.g.
-`NOA_CHECKPOINTS=60,300`.
+total can be lower. Reading each point and asking the solver about its feasibility takes
+a few seconds on a large model, about 1,200 times. The full check
+(`NOA_CHECK_FEAS=full`) would take about 30 s per point on a model with 15 million
+constraints, which would add about 10 h. Look at `check_time` in `trajectory.csv` after
+the first alternatives.
 
 Extra slices are added when a point is not feasible yet. This mostly happens for the
 first alternative, while primal simplex repairs the basis from one crossover iteration.
@@ -237,10 +247,10 @@ GW of investment capacity of assets and transport flows.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NOA_CHECK_FEAS` | `1` | Check every point against every constraint. On a very large model this takes time, which is recorded in `check_time` and not counted in the solve times. With `0`, every point the solver returns is accepted. |
-| `NOA_FEAS_TOL` | `1e-5` | Smallest tolerance of that check, relative to each constraint's bound (absolute for bounds up to 1). |
+| `NOA_CHECK_FEAS` | `solver` | How each alternative's point is checked (section 1). `solver`: the solver's own count of violated constraints must be 0 (cheap). `full`: every constraint is evaluated in Julia (exact, about 30 s per point on a model with 15 million constraints). `off`: every point is accepted. The barrier point is always checked in full, unless `off`. |
+| `NOA_FEAS_TOL` | `1e-5` | Smallest tolerance of the full check, relative to each row's size (the largest of 1, its bound and its activity). |
 | `NOA_FEAS_FACTOR` | `1` | The tolerance is at least this factor times the barrier point's largest violation. |
-| `NOA_MAX_BASE_VIOL` | `1e-3` | The run stops if the barrier point violates the constraints by more than this (relative): barrier did not converge, so its cost cannot set the budget. |
+| `NOA_MAX_BASE_VIOL` | `1e-3` | If barrier did not report OPTIMAL and its point violates a constraint by more than this (relative), the run stops: barrier did not converge, so its cost cannot set the budget. With OPTIMAL, a larger violation only gives a warning naming the constraint. |
 | `NOA_SELFCHECK` | `1` | Run the self-check (section 7) first. |
 | `NOA_SELFCHECK_ITERS` | `50` | Primal simplex iterations in the self-check. |
 | `NOA_FORCE_RAW` | `0` | `1` always reads points directly from the solver, even when JuMP has them (used to test that path with HiGHS). |
@@ -280,7 +290,7 @@ The columns of `trajectory.csv` and `pipeline.csv` (`method,[limit,]alt,...`):
 | `iterations` | Simplex iterations of this slice (-1 if the solver does not report them). |
 | `status` | Solver status: `TIME_LIMIT`, `OPTIMAL`, ... |
 | `feasible` | Whether the point passed the feasibility check. |
-| `max_violation` | Its largest constraint violation. |
+| `max_violation` | With the default check, the solver's sum of infeasibilities; with `NOA_CHECK_FEAS=full`, the largest relative violation. |
 | `f_start` | The alternative's objective at its starting point (the previous alternative). |
 | `f` | The objective at this point. NaN if the point is not feasible. |
 | `cost_ratio` | The point's cost divided by the barrier cost (at most 1 + eps). |
@@ -347,8 +357,9 @@ and the violation are in `base.csv`.
 
 **A different budget.** `NOA_EPS=0.1`
 
-**Faster checking on a huge model.** `NOA_CHECK_FEAS=0` skips the constraint check
-(every returned point is accepted). Alternatively, raise `NOA_FEAS_TOL` if points that
+**Checking points.** The default check asks the solver for its infeasibility count and
+is cheap. `NOA_CHECK_FEAS=full` checks every constraint in Julia, which is slow on a huge
+model. `NOA_CHECK_FEAS=off` accepts every returned point. Alternatively, raise `NOA_FEAS_TOL` if points that
 are feasible for practical purposes are being rejected.
 
 **Presolve for the alternatives.** `NOA_ALT_PRESOLVE=1`. Only do this if the smoke test

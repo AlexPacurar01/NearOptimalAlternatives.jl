@@ -13,10 +13,11 @@
 #   3. Every alternative is solved with primal simplex under a time limit, starting
 #      from that basis for the first alternative and from where the previous one stopped
 #      for the others. If the basis is not primal feasible, primal simplex first
-#      restores feasibility. The point the solver stopped at is used; it is checked
-#      against every constraint with the accuracy of the barrier point (tolerance
-#      NOA_FEAS_TOL, or NOA_FEAS_FACTOR x the barrier point's largest violation if larger;
-#      violations are relative to each constraint's bound, absolute for bounds up to 1).
+#      restores feasibility. The point the solver stopped at is used if it is feasible:
+#      by default the solver's own count of violated constraints must be 0
+#      (NOA_CHECK_FEAS=solver); NOA_CHECK_FEAS=full checks every constraint in Julia
+#      instead, with the accuracy of the barrier point. Violations are relative to each
+#      row's size: the largest of 1, its bound and its activity sum |a_i x_i|.
 #
 # There is no exact optimum to compare with, so precision is measured against the
 # longest time given:
@@ -54,7 +55,16 @@ const BAR_GAPSTOP = optional("NOA_BAR_GAPSTOP")
 const BAR_PRIMALSTOP = optional("NOA_BAR_PRIMALSTOP")
 const BAR_DUALSTOP = optional("NOA_BAR_DUALSTOP")
 const RESTORE = env("NOA_RESTORE", "basis")
-const CHECK_FEAS = env("NOA_CHECK_FEAS", "1") == "1"
+# How each alternative's point is checked for feasibility:
+#   solver  ask the solver how many constraints the point violates (cheap; default)
+#   full    evaluate every constraint in Julia (exact, but ~30 s per point on a model
+#           with 15 million constraints)
+#   off     accept every point the solver returns
+# The barrier point is always checked in full (once), unless this is off.
+const CHECK_MODE = let v = lowercase(env("NOA_CHECK_FEAS", "solver"))
+    v in ("1", "full") ? "full" : v in ("0", "off") ? "off" : v == "solver" ? "solver" :
+    error("NOA_CHECK_FEAS must be solver, full or off")
+end
 const FEAS_TOL = parse(Float64, env("NOA_FEAS_TOL", "1e-5"))
 const FEAS_FACTOR = parse(Float64, env("NOA_FEAS_FACTOR", "1"))
 # The barrier point may violate the constraints at most this much (relative); above it,
@@ -301,14 +311,81 @@ function bound_scale(con)
 end
 
 """
-Largest constraint or bound violation of the full point `x`, relative to the size of
-each constraint's bound (absolute for bounds of at most 1). Solvers keep rows feasible to
-a relative accuracy, so a row with a large right-hand side, such as the cost budget
-(about 1e8), can be off by more than an absolute tolerance at a correct point.
+The size of a constraint at the point `x`: the largest of 1, its bound, and its activity
+(the sum of |coefficient x value| over its terms). An energy balance has a right-hand
+side of 0 but terms of thousands of MW; it is measured against those terms.
+"""
+function row_scale(con, x)
+    s = bound_scale(con)
+    f = constraint_object(con).func
+    if f isa AffExpr
+        act = 0.0
+        for (c, v) in linear_terms(f)
+            act += abs(c * x[index(v).value])
+        end
+        s = max(s, act)
+    end
+    return s
+end
+
+"""
+Largest constraint or bound violation of the full point `x`, relative to the size of each
+constraint (`row_scale`), as solvers measure feasibility. Returns the violation and the
+constraint where it occurs (or `nothing`).
 """
 function max_violation(model, x)
     rep = primal_feasibility_report(v -> x[index(v).value], model; atol = 1e-9)
-    return isempty(rep) ? 0.0 : maximum(v / bound_scale(c) for (c, v) in rep)
+    worst, wcon = 0.0, nothing
+    for (c, v) in rep
+        r = v <= 1e-7 ? v : v / row_scale(c, x)   # scale >= 1: small ones need no scaling
+        r > worst && ((worst, wcon) = (r, c))
+    end
+    return worst, wcon
+end
+
+"A short description of a constraint, for the log."
+function describe(con)
+    n = name(con)
+    s = constraint_object(con).set
+    return (isempty(n) ? "an unnamed constraint" : n) * " ($(nameof(typeof(s))))"
+end
+
+"""
+The number and sum of primal infeasibilities of the solver's current point, as the solver
+itself reports them, or `nothing` if it does not. Much cheaper than `max_violation` on a
+large model.
+"""
+function solver_infeasibility(model)
+    opt = unsafe_backend(model)
+    try
+        if SOLVER == "xpress"
+            n = MOI.get(opt, MOI.RawOptimizerAttribute("PRIMALINFEAS"))
+            s = MOI.get(opt, MOI.RawOptimizerAttribute("SUMPRIMALINF"))
+            return (Int(n), Float64(s))
+        else
+            n, s = Ref{Cint}(-1), Ref{Cdouble}(NaN)
+            HiGHS.Highs_getIntInfoValue(opt, "num_primal_infeasibilities", n)
+            HiGHS.Highs_getDoubleInfoValue(opt, "sum_primal_infeasibilities", s)
+            return n[] < 0 ? nothing : (Int(n[]), s[])
+        end
+    catch
+        return nothing
+    end
+end
+
+"""
+Whether the point `x` counts as feasible, and the measure used (NOA_CHECK_FEAS): the
+solver's sum of infeasibilities, or the largest relative violation of the full check.
+"""
+function check_point(st, x)
+    x === nothing && return (false, Inf)
+    CHECK_MODE == "off" && return (true, 0.0)
+    if CHECK_MODE == "solver"
+        r = solver_infeasibility(st.model)
+        r === nothing || return (r[1] == 0, r[2])
+    end
+    v = first(max_violation(st.model, x))
+    return (v <= st.tol, v)
 end
 
 "Read the solver's current point: through JuMP when it has one, else directly."
@@ -396,13 +473,20 @@ function prepare()
                            "NOA_BAR_GAPSTOP / NOA_BAR_PRIMALSTOP so it finishes in time")
     cost = value(v -> x[index(v).value], cost_expr)
     x0 = x[capidx]
-    base_viol = CHECK_FEAS ? max_violation(model, x) : 0.0
-    say(@sprintf("barrier: %s, cost %.8g, largest violation %.3g, %.0f s", status, cost, base_viol, tb))
-    base_viol > MAX_BASE_VIOL && error(
-        @sprintf("the barrier point violates the constraints by %.3g (relative; limit NOA_MAX_BASE_VIOL = %g): ", base_viol, MAX_BASE_VIOL) *
-        "barrier did not converge (status $status), so its cost cannot set the budget. " *
-        "Give barrier more time (NOA_BASE_TIME) or tighter tolerances (NOA_BAR_PRIMALSTOP), " *
-        "and check the solver log.")
+    tv = @elapsed ((base_viol, wcon) = CHECK_MODE == "off" ? (0.0, nothing) : max_violation(model, x))
+    say(@sprintf("barrier: %s, cost %.8g, %.0f s; largest relative violation %.3g%s (checking all constraints took %.0f s)",
+        status, cost, tb, base_viol, wcon === nothing ? "" : " in " * describe(wcon), tv))
+    if base_viol > MAX_BASE_VIOL
+        msg = @sprintf("the barrier point violates the constraints by %.3g (relative; NOA_MAX_BASE_VIOL = %g)",
+            base_viol, MAX_BASE_VIOL)
+        # Barrier's own convergence test decides; ours only catches a barrier that stopped
+        # early (time limit, numerical trouble), whose cost cannot set the budget.
+        status == OPTIMAL ? say("warning: $msg, although barrier reports OPTIMAL; continuing. " *
+                                "Later points are accepted with the same accuracy.") :
+        error("$msg: barrier did not converge (status $status), so its cost cannot set " *
+              "the budget. Give barrier more time (NOA_BASE_TIME) or tighter tolerances " *
+              "(NOA_BAR_PRIMALSTOP), and check the solver log.")
+    end
 
     # 2. truncated crossover, for a basis only
     basis = nothing
@@ -456,9 +540,17 @@ function start_run!(ref)
         say("rebuilding: barrier, crossover and basis again for the next run")
         ref[] = st = prepare()
     end
+    loaded = false
     if st.basis !== nothing
-        load_basis!(st.model, st.basis)
-    else
+        try
+            load_basis!(st.model, st.basis)
+            loaded = true
+        catch err
+            say("warning: reloading the basis failed, starting this run cold: " *
+                first(sprint(showerror, err), 300))
+        end
+    end
+    if !loaded
         cold_start!(st.model)
         st.cold_pending = true
     end
@@ -499,9 +591,8 @@ function solve_alternative!(st, w, f_start, checkpoints)
             its = iterations(model)
             tc = @elapsed begin
                 x = read_point(st)
-                viol = x === nothing ? Inf : CHECK_FEAS ? max_violation(model, x) : 0.0
+                ok, viol = check_point(st, x)
             end
-            ok = x !== nothing && viol <= st.tol
         else
             t, its, tc = 0.0, 0, 0.0   # already optimal, or past this checkpoint
         end
@@ -582,9 +673,10 @@ function self_check!(ref)
             note(false, "reading the point failed: " * first(sprint(showerror, err), 200))
             nothing
         end
-        viol = x === nothing ? Inf : max_violation(st.model, x)
+        viol = x === nothing ? Inf : first(max_violation(st.model, x))
         push!(res, (status = termination_status(st.model), its = iterations(st.model), time = t,
-            viol = viol, f = x === nothing ? NaN : dot(w, x[st.capidx]), f0 = dot(w, st.x0)))
+            viol = viol, f = x === nothing ? NaN : dot(w, x[st.capidx]), f0 = dot(w, st.x0),
+            sinf = solver_infeasibility(st.model)))
     end
     set_iteration_limit!(st.model, nothing)
     a = res[1]
@@ -598,6 +690,16 @@ function self_check!(ref)
          "; the starting basis is not primal feasible yet, so primal simplex first restores " *
          "feasibility and the first checkpoints may have no point"))
     feasible && note(a.f <= a.f0 + 1e-9 * abs(a.f0), "objective $(a.f0) -> $(a.f)")
+    if !isnan(a.f) && CHECK_MODE == "solver"
+        if a.sinf === nothing
+            note(false, "the solver does not report its infeasibilities; the alternatives use " *
+                "the full check instead (slow on large models)")
+        else
+            note(feasible == (a.sinf[1] == 0), "the solver's own feasibility report agrees with " *
+                "the full check ($(a.sinf[1]) infeasibilities, sum $(a.sinf[2]); full check: " *
+                "largest relative violation $(a.viol))")
+        end
+    end
     if length(res) == 2
         b = res[2]
         if isnan(a.f) || isnan(b.f)
@@ -757,7 +859,16 @@ function main()
         say(@sprintf("alternative solves take at most about %.1f h (plus extra slices and feasibility checks), plus barrier and crossover",
             length(METHODS) * N_ALT * per_alt / 3600))
         ref = Ref(prepare())
-        SELFCHECK && self_check!(ref)
+        if SELFCHECK
+            try
+                self_check!(ref)
+            catch err
+                say("warning: the self-check failed, continuing with the experiment: " *
+                    first(sprint(showerror, err), 500))
+                set_iteration_limit!(ref[].model, nothing)
+                ref[].fresh = false
+            end
+        end
         # All trajectories first (the main question), then the comparison sets, so that a
         # run stopped early still has the trajectories of both methods.
         runs = Any[]
@@ -774,10 +885,21 @@ function main()
             end
         end
         for r in runs
-            run_mga!(ref, r...)
+            # One failing run must not end the whole job: log it and go on with the next.
+            try
+                run_mga!(ref, r...)
+            catch err
+                say("$(r[end]): FAILED, continuing with the next run: " *
+                    first(sprint(showerror, err), 500))
+            end
         end
     end
-    summarize_server()
+    try
+        summarize_server()
+    catch err
+        say("writing the report failed (the CSV files are complete): " *
+            first(sprint(showerror, err), 500))
+    end
 end
 
 # Run when started as a script (julia server.jl), not when included from the REPL.
